@@ -6,6 +6,7 @@
   GET  /api/settings      trigger definitions + current config
   POST /api/settings      save config
   POST /api/test-notify   send a test alert through notify.send
+  POST /mcp/<MCP_TOKEN>   MCP server for the Claude app (custom connector); see acaview/mcp.py
 
 All /api/* routes require "Authorization: Bearer $CRON_SECRET" (Vercel Cron sends it automatically).
 """
@@ -19,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from acaview import notify, rules  # noqa: E402
+from acaview import mcp, notify, rules  # noqa: E402
 from acaview.page import HTML  # noqa: E402
 from acaview.run import load_config, run_check, save_config  # noqa: E402
 
@@ -29,6 +30,8 @@ class handler(BaseHTTPRequestHandler):
         path, q = self._route()
         if path in ("/", "/index.html"):
             return self._send(200, HTML.encode(), "text/html; charset=utf-8")
+        if path.startswith("/mcp"):  # stateless server: no SSE stream to open
+            return self._json(405 if self._mcp_authed(path) else 404, {"error": "use POST"})
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
         if path == "/api/check":
@@ -41,6 +44,13 @@ class handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path, _ = self._route()
+        if path.startswith("/mcp"):
+            if not self._mcp_authed(path):
+                return self._json(404, {"error": "not found"})
+            resp = mcp.handle(self._body())
+            if resp is None:  # notifications only
+                return self._send(202, b"", "application/json")
+            return self._json(200, resp)
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
         if path == "/api/settings":
@@ -69,6 +79,15 @@ class handler(BaseHTTPRequestHandler):
     def _authed(self):
         secret = os.environ.get("CRON_SECRET", "")
         return bool(secret) and hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {secret}")
+
+    def do_DELETE(self):  # session termination: nothing to clean up in a stateless server
+        path, _ = self._route()
+        return self._json(405 if self._mcp_authed(path) else 404, {"error": "stateless"})
+
+    def _mcp_authed(self, path):
+        token = os.environ.get("MCP_TOKEN", "")
+        given = path[len("/mcp/"):] if path.startswith("/mcp/") else ""
+        return bool(token) and hmac.compare_digest(given, token)
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)

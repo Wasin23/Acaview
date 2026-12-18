@@ -37,5 +37,9 @@ def run_check(dry_run: bool = False) -> dict:
     events = rules.diff(old, snap, load_config(store))
     if not dry_run:
         notify.send(events, student=os.environ.get("STUDENT_NAME") or snap.get("student", ""))
+        if events:  # history for the MCP get_recent_alerts tool
+            log = store.get("alerts") or []
+            log += [{"at": snap["taken_at"], "kind": e.kind, "course": e.course, "message": e.message} for e in events]
+            store.set("alerts", log[-500:])
         store.set("state", snap)  # only after alerts went out, so a failed send is retried next run
     return {"status": "ok", "classes": len(snap["courses"]), "events": [e.message for e in events]}

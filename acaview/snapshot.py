@@ -31,6 +31,9 @@ def take(client: FocusClient) -> dict:
             "excused": c["excused"],
             "unexcused": c["unexcused"],
             "tardy": c["tardy"],
+            "categories": [{"title": k.get("title"), "weight": k.get("final_grade_percent"),
+                            "grade": k.get("percent"), "points": k.get("points_range")}
+                           for k in gb.get("weighted_categories") or []],
             "assignments": {str(a["ASSIGNMENT_ID"]): _assignment(a) for a in gb.get("data", [])},
         }
     return snap
@@ -54,6 +57,9 @@ def _assignment(a: dict) -> dict:
         "blank": blank,
         "late": bool(a.get("LATE")),
         "excluded": bool(a.get("EXCLUDED") or a.get("EXCLUDED_GRADE")),
+        "display": str(a.get("CUSTOM_GRADE_DISPLAY") or a.get("LETTER") or ""),
+        "class_avg": a.get("CLASS_AVERAGE"),
+        "comment": a.get("COMMENT"),
     }
 
 
