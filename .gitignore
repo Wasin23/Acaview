@@ -8,3 +8,5 @@ state.json
 __pycache__/
 *.pyc
 .venv/
+
+.vercel
