@@ -1,7 +1,13 @@
-"""Vercel function: GET /api/check runs one check. Called hourly by Vercel Cron (see vercel.json).
+"""Vercel entrypoint: every path is routed here.
 
-Vercel Cron sends "Authorization: Bearer $CRON_SECRET"; any other caller is rejected.
-Add ?dry_run=1 to see what would alert without notifying or saving.
+  GET  /                  settings page (HTML; data needs the key)
+  GET  /api/check         run one check (Vercel Cron calls this hourly). ?dry_run=1 to not notify/save,
+                          &details=1 to include alert text in the response.
+  GET  /api/settings      trigger definitions + current config
+  POST /api/settings      save config
+  POST /api/test-notify   send a test alert through notify.send
+
+All /api/* routes require "Authorization: Bearer $CRON_SECRET" (Vercel Cron sends it automatically).
 """
 import hmac
 import json
@@ -13,30 +19,78 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from acaview.run import run_check  # noqa: E402
+from acaview import notify, rules  # noqa: E402
+from acaview.page import HTML  # noqa: E402
+from acaview.run import load_config, run_check, save_config  # noqa: E402
 
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        path, q = self._route()
+        if path in ("/", "/index.html"):
+            return self._send(200, HTML.encode(), "text/html; charset=utf-8")
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        if path == "/api/check":
+            dry = q.get("dry_run", ["0"])[0] in ("1", "true")
+            details = dry and q.get("details", ["0"])[0] in ("1", "true")
+            return self._guard(lambda: self._check(dry, details))
+        if path == "/api/settings":
+            return self._guard(lambda: self._json(200, {"triggers": rules.TRIGGERS, "config": load_config()}))
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        path, _ = self._route()
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        if path == "/api/settings":
+            body = self._body()
+            return self._guard(lambda: self._json(200, {"config": save_config(body)}))
+        if path == "/api/test-notify":
+            ev = [rules.Event("test", "Acaview", "Acaview: test alert. If you got this, alerts are working.")]
+            return self._guard(lambda: (notify.send(ev, student=os.environ.get("STUDENT_NAME", "")),
+                                        self._json(200, {"sent": True})))
+        return self._json(404, {"error": "not found"})
+
+    # -- helpers -------------------------------------------------------------
+    def _check(self, dry, details):
+        result = run_check(dry_run=dry)
+        # Alert text is only returned for dry runs from the settings page; never logged.
+        out = {"status": result["status"], "classes": result["classes"],
+               "alerts": len(result["events"]), "dry_run": dry}
+        if details:
+            out["events"] = result["events"]
+        return self._json(200, out)
+
+    def _route(self):
+        u = urlparse(self.path)
+        return u.path.rstrip("/") or "/", parse_qs(u.query)
+
+    def _authed(self):
         secret = os.environ.get("CRON_SECRET", "")
-        auth = self.headers.get("Authorization", "")
-        if not secret or not hmac.compare_digest(auth, f"Bearer {secret}"):
-            return self._send(401, {"error": "unauthorized"})
+        return bool(secret) and hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {secret}")
 
-        dry = parse_qs(urlparse(self.path).query).get("dry_run", ["0"])[0] in ("1", "true")
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
         try:
-            result = run_check(dry_run=dry)
-            # Don't echo grade details into Vercel logs/responses; counts only.
-            return self._send(200, {"status": result["status"], "classes": result["classes"],
-                                    "alerts": len(result["events"]), "dry_run": dry})
-        except Exception as e:  # surface failures in Vercel's function logs
-            traceback.print_exc()
-            return self._send(500, {"error": type(e).__name__, "detail": str(e)[:300]})
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return {}
 
-    def _send(self, code, body):
-        data = json.dumps(body).encode()
+    def _guard(self, fn):
+        try:
+            return fn()
+        except Exception as e:
+            traceback.print_exc()
+            return self._json(500, {"error": type(e).__name__, "detail": str(e)[:300]})
+
+    def _json(self, code, body):
+        return self._send(code, json.dumps(body).encode(), "application/json")
+
+    def _send(self, code, data, ctype):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)

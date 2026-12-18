@@ -1,8 +1,8 @@
-"""Where the last snapshot is kept between runs.
+"""Key-value storage between runs: the last snapshot ("state") and trigger settings ("config").
 
 On Vercel there is no persistent disk, so we use Upstash Redis over its REST API
-(the Vercel marketplace integration sets KV_REST_API_URL / KV_REST_API_TOKEN, or
-UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN). Locally, a JSON file is used.
+(the Vercel marketplace integration sets KV_REST_API_URL / KV_REST_API_TOKEN, possibly
+with a custom prefix). Locally, JSON files in data/ are used.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-KEY = "acaview:state"
+PREFIX = "acaview:"
 
 
 def _env_suffix(*suffixes):
@@ -35,7 +35,7 @@ def get_store():
         raise RuntimeError("No Redis storage configured: connect Upstash Redis to this project "
                            "(Storage tab) so KV_REST_API_URL / KV_REST_API_TOKEN are set, then redeploy.")
     data_dir = Path(os.environ.get("ACAVIEW_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
-    return FileStore(data_dir / "state.json")
+    return FileStore(data_dir)
 
 
 class RedisStore:
@@ -48,21 +48,22 @@ class RedisStore:
         r.raise_for_status()
         return r.json().get("result")
 
-    def load(self):
-        raw = self._cmd("GET", KEY)
+    def get(self, name: str):
+        raw = self._cmd("GET", PREFIX + name)
         return json.loads(raw) if raw else None
 
-    def save(self, state: dict):
-        self._cmd("SET", KEY, json.dumps(state))
+    def set(self, name: str, value) -> None:
+        self._cmd("SET", PREFIX + name, json.dumps(value))
 
 
 class FileStore:
-    def __init__(self, path: Path):
-        self.path = Path(path)
+    def __init__(self, data_dir: Path):
+        self.dir = Path(data_dir)
 
-    def load(self):
-        return json.loads(self.path.read_text()) if self.path.exists() else None
+    def get(self, name: str):
+        p = self.dir / f"{name}.json"
+        return json.loads(p.read_text()) if p.exists() else None
 
-    def save(self, state: dict):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(state, indent=1))
+    def set(self, name: str, value) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / f"{name}.json").write_text(json.dumps(value, indent=1))

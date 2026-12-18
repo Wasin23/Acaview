@@ -7,6 +7,18 @@ from . import notify, rules, snapshot, storage
 from .focus import FocusClient
 
 
+def load_config(store=None) -> dict:
+    store = store or storage.get_store()
+    return rules.normalize_config(store.get("config"))
+
+
+def save_config(cfg: dict, store=None) -> dict:
+    store = store or storage.get_store()
+    cfg = rules.normalize_config(cfg)
+    store.set("config", cfg)
+    return cfg
+
+
 def run_check(dry_run: bool = False) -> dict:
     missing = [k for k in ("FOCUS_URL", "FOCUS_USERNAME", "FOCUS_PASSWORD") if not os.environ.get(k)]
     if missing:
@@ -16,16 +28,14 @@ def run_check(dry_run: bool = False) -> dict:
     snap = snapshot.take(client)
 
     store = storage.get_store()
-    old = store.load()
+    old = store.get("state")
     if old is None:
         if not dry_run:
-            store.save(snap)
+            store.set("state", snap)
         return {"status": "baseline", "classes": len(snap["courses"]), "events": []}
 
-    events = rules.diff(old, snap,
-                        low_score=float(os.environ.get("LOW_SCORE", 70)),
-                        grade_floor=float(os.environ.get("GRADE_FLOOR", 70)))
+    events = rules.diff(old, snap, load_config(store))
     if not dry_run:
         notify.send(events, student=os.environ.get("STUDENT_NAME") or snap.get("student", ""))
-        store.save(snap)  # only after alerts went out, so a failed send is retried next run
+        store.set("state", snap)  # only after alerts went out, so a failed send is retried next run
     return {"status": "ok", "classes": len(snap["courses"]), "events": [e.message for e in events]}

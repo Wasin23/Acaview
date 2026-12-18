@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "requests>=2.31",
     "python-dotenv>=1.0",
+    "tzdata>=2024.1",
 ]
 
 [tool.vercel]

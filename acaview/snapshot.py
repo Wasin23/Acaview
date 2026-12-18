@@ -1,12 +1,27 @@
 """Turn raw Focus data into a compact, comparable snapshot."""
 from __future__ import annotations
 
+import os
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 from .focus import FocusClient
+
+# Grade codes that mean "nothing entered yet". Others (*, X, AB, EC...) are exempt/excused/extra credit.
+BLANK_CODES = {"", "NG"}
+
+
+def tz() -> ZoneInfo:
+    return ZoneInfo(os.environ.get("TIMEZONE", "America/New_York"))
 
 
 def take(client: FocusClient) -> dict:
     courses = client.courses()
-    snap = {"student": courses[0]["student"] if courses else "", "courses": {}}
+    snap = {
+        "student": courses[0]["student"] if courses else "",
+        "taken_at": datetime.now(timezone.utc).isoformat(),
+        "courses": {},
+    }
     for c in courses:
         gb = client.gradebook(c)
         snap["courses"][c["id"]] = {
@@ -23,19 +38,36 @@ def take(client: FocusClient) -> dict:
 
 def _assignment(a: dict) -> dict:
     earned = a.get("POINTS_EARNED")
-    missing = str(earned).strip().upper() == "M" or str(a.get("LETTER") or "").upper() == "M"
+    letter = str(a.get("LETTER") or "").strip().upper()
+    missing = str(earned).strip().upper() == "M" or letter == "M"
     graded = not missing and _num(earned) is not None
+    blank = (earned is None or str(earned).strip() == "") and letter in BLANK_CODES
     return {
         "title": a.get("ASSIGNMENT_TITLE", ""),
         "category": a.get("CATEGORY_TITLE", ""),
         "due": a.get("DUE_DATE", ""),
+        "due_at": _due_at(a.get("RAW_DUE"), bool(a.get("SHOW_DUE_TIME"))),
         "earned": _num(earned),
         "possible": _num(a.get("POINTS_POSSIBLE")),
         "percent": _num(a.get("PERCENT")) if graded else None,
         "missing": missing,
+        "blank": blank,
         "late": bool(a.get("LATE")),
         "excluded": bool(a.get("EXCLUDED") or a.get("EXCLUDED_GRADE")),
     }
+
+
+def _due_at(raw: str | None, has_time: bool) -> str | None:
+    """Due moment as UTC ISO. Date-only due dates count as due at the end of that day (school timezone)."""
+    if not raw:
+        return None
+    try:
+        local = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    if not has_time:
+        local = local.replace(hour=23, minute=59, second=0)
+    return local.replace(tzinfo=tz()).astimezone(timezone.utc).isoformat()
 
 
 def _num(v):

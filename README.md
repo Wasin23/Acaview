@@ -3,17 +3,16 @@
 Watches a student's grades and attendance in the Focus student information system (through a parent
 account) and sends an alert whenever something gets worse. Runs as a Vercel cron job.
 
-## What triggers an alert
+## Triggers
 
-| Event | When |
-|---|---|
-| Missing | An assignment becomes marked missing (`M`) |
-| Low score | A new or changed score is below `LOW_SCORE` (default 70%) |
-| Late | An assignment becomes flagged late |
-| Grade drop | A class's letter grade goes down, or its percent falls below `GRADE_FLOOR` |
-| Absence / tardy | A class's unexcused-absence or tardy count goes up |
+Open the app's root URL (for example `https://<app>.vercel.app/`) and enter the `CRON_SECRET` to see
+every trigger, switch them on or off, and set their thresholds. Settings are stored in Redis, so no
+redeploy is needed. The page can also run a check without sending anything and send a test alert.
 
-The first run only records a baseline, so you won't get alerts for old history.
+Triggers are defined in `TRIGGERS` in `acaview/rules.py`. Add an entry there (plus its check in `diff()`)
+and it appears on the page automatically.
+
+Alerts are only for changes since the last check, never for old history.
 
 ## Deploy on Vercel
 
@@ -23,7 +22,7 @@ The first run only records a baseline, so you won't get alerts for old history.
 3. **Environment variables** (Settings → Environment Variables):
    - `FOCUS_URL`, `FOCUS_USERNAME`, `FOCUS_PASSWORD`
    - `CRON_SECRET`: any long random string. Vercel Cron sends it automatically; anyone else gets 401.
-   - Optional: `STUDENT_NAME`, `LOW_SCORE`, `GRADE_FLOOR`, `NOTIFY_WEBHOOK_URL`
+   - Optional: `STUDENT_NAME`, `NOTIFY_WEBHOOK_URL`, `TIMEZONE`
 4. Deploy. The cron in `vercel.json` calls `/api/check` hourly from 7am to 9pm US Eastern
    (`0 0-2,12-23 * * *` in UTC). Nothing is lost overnight: the morning run catches up.
 
