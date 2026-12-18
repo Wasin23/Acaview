@@ -47,11 +47,20 @@ low, ungraded, graded, late), `get_recent_alerts`. They read the hourly snapshot
 with `live: true`. The token in the URL is the only access control, so treat that URL like a password.
 Change `MCP_TOKEN` to revoke access.
 
-## Notifications
+## Notifications (Twilio SMS)
 
-`acaview/notify.py` has a single `send(events)` function. Put your notification API call there,
-or set `NOTIFY_WEBHOOK_URL` to receive the events as a JSON POST. If sending fails, the snapshot
-isn't saved, so the same alerts are retried on the next run.
+Set these in Vercel, then use **Send test text** on the settings page:
+
+| Variable | Value |
+|---|---|
+| `TWILIO_ACCOUNT_SID` | `AC...` from the Twilio console |
+| `TWILIO_AUTH_TOKEN` | from the Twilio console |
+| `TWILIO_FROM` | your Twilio number, `+1XXXXXXXXXX` (or `TWILIO_MESSAGING_SERVICE_SID`, `MG...`) |
+| `ALERT_TO` | number(s) to text, comma-separated, `+1XXXXXXXXXX` |
+
+Each check sends one text with every new alert, split into several texts only if it's very long.
+If sending fails, the snapshot isn't saved, so the same alerts are retried on the next check.
+`NOTIFY_WEBHOOK_URL` can be set as well, to also receive alerts as a JSON POST.
 
 ## Run locally
 
