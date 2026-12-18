@@ -1,110 +1,118 @@
-"""Focus SIS client: logs in with a parent account and reads grades/attendance.
+"""Focus SIS client (plain HTTP, no browser): parent login, class list, gradebooks.
 
-Focus signs every background request with a one-time key, so instead of calling the
-JSON endpoints directly we drive a real (headless) browser and capture the JSON the
-pages load for themselves.
+How Focus works under the hood:
+- Login is an XHR form POST to the site root: login=true&data=<urlencoded username/password>.
+- The portal page embeds its data as JSON; the class list lives under "grades": {"rows": [...]}.
+- Gradebook data comes from POST classes/FocusModule.class.php with a "__call__" JSON payload.
+  Each call must carry a signed per-controller "key" and a "__token__", both of which are
+  embedded in the gradebook page's HTML, so we load that page first and pull them out.
 """
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+import re
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-from playwright.sync_api import sync_playwright
+import requests
 
 PORTAL = "Modules.php?modname=misc/Portal.php"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
 
 
 class LoginError(RuntimeError):
     pass
 
 
+class FocusError(RuntimeError):
+    pass
+
+
 class FocusClient:
-    def __init__(self, base_url: str, username: str, password: str,
-                 session_file: Path, headless: bool = True):
+    def __init__(self, base_url: str, username: str, password: str, timeout: float = 30):
         self.base = base_url.rstrip("/") + "/"
-        self.username = username
-        self.password = password
-        self.session_file = Path(session_file)
-        self.headless = headless
-
-    # -- lifecycle ---------------------------------------------------------
-    def __enter__(self):
-        self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=self.headless)
-        state = str(self.session_file) if self.session_file.exists() else None
-        self._ctx = self._browser.new_context(storage_state=state)
-        self.page = self._ctx.new_page()
-        self._ensure_logged_in()
-        return self
-
-    def __exit__(self, *exc):
-        try:
-            self._ctx.storage_state(path=str(self.session_file))
-        finally:
-            self._browser.close()
-            self._pw.stop()
+        self.timeout = timeout
+        self.s = requests.Session()
+        self.s.headers["User-Agent"] = UA
+        self._login(username, password)
 
     # -- auth --------------------------------------------------------------
-    def _on_login_page(self) -> bool:
-        return self.page.locator("input[name=password]:visible").count() > 0
-
-    def _ensure_logged_in(self):
-        self.page.goto(self.base + PORTAL, wait_until="networkidle")
-        if not self._on_login_page():
-            return  # saved session still valid
-        self.page.locator("input[name=username]:visible").fill(self.username)
-        self.page.locator("input[name=password]:visible").fill(self.password)
-        self.page.locator("button:visible", has_text="Log In").click()
-        self.page.wait_for_load_state("networkidle")
-        self.page.wait_for_timeout(3000)
-        if self.page.locator("input[name='2fa-code']:visible").count():
-            raise LoginError("Focus is asking for a 2FA code; automated login can't continue.")
-        if self._on_login_page():
-            raise LoginError("Login failed (still on the login page). Check FOCUS_USERNAME/FOCUS_PASSWORD.")
-        if "Portal.php" not in self.page.url:
-            self.page.goto(self.base + PORTAL, wait_until="networkidle")
+    def _login(self, username: str, password: str):
+        self.s.get(self.base, timeout=self.timeout)
+        r = self.s.post(
+            self.base,
+            data={"login": "true", "data": f"username={quote(username, safe='')}&password={quote(password, safe='')}"},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+            timeout=self.timeout,
+        )
+        try:
+            res = r.json()
+        except ValueError:
+            raise LoginError(f"Unexpected login response (HTTP {r.status_code})")
+        if not res.get("success"):
+            raise LoginError(f"Login failed: {res.get('error') or 'unknown error'}")
 
     # -- data --------------------------------------------------------------
     def courses(self) -> list[dict]:
-        """Rows of the portal's grade table: one per class, with grade and attendance counts."""
-        self.page.goto(self.base + PORTAL, wait_until="networkidle")
-        rows = self.page.eval_on_selector_all(
-            "tr.student-grade",
-            """trs => trs.map(tr => {
-                const cells = Object.fromEntries(Array.from(tr.querySelectorAll('td[data-field]'))
-                    .map(td => [td.dataset.field, td.innerText.trim()]));
-                const a = tr.querySelector("a[href*='StudentGBGrades.php']");
-                return {cells, href: a ? a.href : null};
-            })""",
-        )
+        """One entry per class from the portal: grade, attendance counts, gradebook URL."""
+        html = self.s.get(self.base + PORTAL, timeout=self.timeout).text
+        rows = _embedded_json(html, '"grades":{"rows":')
         out = []
-        for r in rows:
-            if not r["href"]:
+        for row in rows:
+            href = next((v for k, v in row.items() if k.endswith("_mp_grade_href") and v), None)
+            if not href:
                 continue
-            c = r["cells"]
-            q = parse_qs(urlparse(r["href"]).query)
-            grade = next((v for k, v in c.items() if k.startswith("mp_") and v), "")
+            grade = next((v for k, v in row.items() if k.endswith("_mp_grade") and v), "") or ""
             out.append({
-                "id": q["course_period_id"][0],
-                "student_id": q.get("student_id", [""])[0],
-                "name": c.get("course_name", "").title() or q["course_period_id"][0],
-                "teacher": c.get("teacher_name", ""),
-                "grade": grade,
-                "excused": _int(c.get("excused")),
-                "unexcused": _int(c.get("unexcused")),
-                "tardy": _int(c.get("tardy")),
-                "href": r["href"],
+                "id": str(row.get("cp_id") or parse_qs(urlparse(href).query)["course_period_id"][0]),
+                "student": f"{row.get('student_first_name', '')}".strip(),
+                "name": (row.get("course_name") or "").title(),
+                "teacher": row.get("teacher_name") or "",
+                "grade": str(grade),
+                "excused": _int(row.get("excused")),
+                "unexcused": _int(row.get("unexcused")),
+                "tardy": _int(row.get("tardy")),
+                "href": urljoin(self.base, href),
             })
+        if not out and 'name="password"' in html:
+            raise LoginError("Session not logged in when loading the portal")
         return out
 
     def gradebook(self, course: dict) -> dict:
-        """The JSON Focus loads for one class's gradebook page (getGradebookGrid)."""
-        with self.page.expect_response(
-            lambda r: "getGradebookGrid" in (r.request.post_data or ""), timeout=30000
-        ) as resp:
-            self.page.goto(course["href"], wait_until="domcontentloaded")
-        return _ndjson_result(resp.value.text())
+        """getGradebookGrid result for one class: weighted_grade, categories, assignments."""
+        page_url = course["href"]
+        html = self.s.get(page_url, timeout=self.timeout).text
+        m = re.search(r'"((?:[^"\\]|\\.){20,600})":\{"StudentGBGradesController"', html)
+        tokens = re.findall(r"setSessionToken\(`([^`]+)`", html)
+        sid = re.search(r"get session_id\(\)\s*\{\s*return `([^`]+)`", html)
+        req_url = re.search(r'get request_url\(\)\s*\{\s*return "([^"]+)"', html)
+        if not (m and tokens and sid):
+            raise FocusError(f"Couldn't find the request key/token on the gradebook page for {course['name']}")
+        key = json.loads('"' + m.group(1) + '"')
+        cpid = int(course["id"])
+        call = [{"controller": "StudentGBGradesController", "method": "getGradebookGrid",
+                 "args": [cpid, False], "key": key}]
+        post_url = urljoin(self.base, req_url.group(1)) if req_url else \
+            self.base + "classes/FocusModule.class.php?" + page_url.split("?", 1)[1]
+        origin = "{0.scheme}://{0.netloc}".format(urlparse(self.base))
+        r = self.s.post(
+            post_url,
+            files={"course_period_id": (None, str(cpid)),
+                   "__call__": (None, json.dumps(call)),
+                   "__token__": (None, tokens[-1])},
+            headers={"Accept": "application/x-ndjson", "Authorization": f"Bearer {sid.group(1)}",
+                     "Origin": origin, "Referer": page_url},
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        return _ndjson_result(r.text)
+
+
+def _embedded_json(html: str, marker: str):
+    i = html.find(marker)
+    if i < 0:
+        raise FocusError(f"Couldn't find {marker!r} in the page; Focus layout may have changed")
+    value, _ = json.JSONDecoder().raw_decode(html, i + len(marker))
+    return value
 
 
 def _ndjson_result(body: str) -> dict:
@@ -114,7 +122,9 @@ def _ndjson_result(body: str) -> dict:
         ev = json.loads(line).get("event", {})
         if ev.get("event") == "result":
             return ev["data"]
-    raise ValueError("No result event in gradebook response")
+        if ev.get("event") == "error":
+            raise FocusError(f"Focus returned an error: {str(ev.get('data'))[:200]}")
+    raise FocusError("No result in gradebook response")
 
 
 def _int(v) -> int:

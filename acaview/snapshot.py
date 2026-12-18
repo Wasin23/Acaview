@@ -5,8 +5,9 @@ from .focus import FocusClient
 
 
 def take(client: FocusClient) -> dict:
-    snap = {"courses": {}}
-    for c in client.courses():
+    courses = client.courses()
+    snap = {"student": courses[0]["student"] if courses else "", "courses": {}}
+    for c in courses:
         gb = client.gradebook(c)
         snap["courses"][c["id"]] = {
             "name": c["name"],

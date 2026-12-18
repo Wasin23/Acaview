@@ -20,8 +20,9 @@ def send(events: list[Event], student: str = "") -> None:
         return
     title = f"{student or 'School'} update: {len(events)} new alert{'s' if len(events) > 1 else ''}"
     message = "\n".join(e.message for e in events)
-    print(title)
-    print(message)
+    if not os.environ.get("VERCEL"):  # keep grade details out of Vercel's logs
+        print(title)
+        print(message)
 
     url = os.environ.get("NOTIFY_WEBHOOK_URL")
     if url:
