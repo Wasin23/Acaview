@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from . import notify, rules, snapshot, storage
+from . import notify, rules, snapshot, storage, subscribers
 from .focus import FocusClient
 
 
@@ -42,4 +42,5 @@ def run_check(dry_run: bool = False) -> dict:
             log += [{"at": snap["taken_at"], "kind": e.kind, "course": e.course, "message": e.message} for e in events]
             store.set("alerts", log[-500:])
         store.set("state", snap)  # only after alerts went out, so a failed send is retried next run
+        subscribers.enqueue_and_deliver(events, snap["taken_at"], store)  # connector subscribers
     return {"status": "ok", "classes": len(snap["courses"]), "events": [e.message for e in events]}

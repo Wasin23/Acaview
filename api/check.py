@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime, timezone  # noqa: E402
 
-from acaview import legal, mcp, notify, rules, storage  # noqa: E402
+from acaview import legal, mcp, notify, rules, storage, subscribers  # noqa: E402
 from acaview.page import HTML  # noqa: E402
 from acaview.run import load_config, run_check, save_config  # noqa: E402
 
@@ -36,6 +36,9 @@ class handler(BaseHTTPRequestHandler):
         pages = {"/optin": legal.optin_html, "/privacy": legal.privacy_html, "/terms": legal.terms_html}
         if path in pages:
             return self._send(200, pages[path]().encode(), "text/html; charset=utf-8")
+        if path.startswith("/verify/"):  # page with a Confirm button (link previews must not verify)
+            token = re.sub(r"[^A-Za-z0-9_-]", "", path[len("/verify/"):])[:64]
+            return self._send(200, legal.verify_html(token).encode(), "text/html; charset=utf-8")
         if path.startswith("/mcp"):  # stateless server: no SSE stream to open
             return self._json(405 if self._mcp_authed(path) else 404, {"error": "use POST"})
         if not self._authed():
@@ -53,12 +56,14 @@ class handler(BaseHTTPRequestHandler):
         if path.startswith("/mcp"):
             if not self._mcp_authed(path):
                 return self._json(404, {"error": "not found"})
-            resp = mcp.handle(self._body())
+            resp = mcp.handle(self._body(), base_url=self._base_url())
             if resp is None:  # notifications only
                 return self._send(202, b"", "application/json")
             return self._json(200, resp)
         if path == "/api/optin":  # public: records SMS consent
             return self._guard(lambda: self._optin(self._body()))
+        if path == "/api/verify":  # public: the token itself is the proof
+            return self._guard(lambda: self._verify(self._body()))
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
         if path == "/api/settings":
@@ -94,6 +99,19 @@ class handler(BaseHTTPRequestHandler):
                     "ua": self.headers.get("User-Agent", "")[:200]})
         store.set("optins", log[-50:])
         return self._json(200, {"ok": True})
+
+    def _verify(self, body):
+        sub = subscribers.verify(str(body.get("token", "")))
+        if not sub:
+            return self._json(400, {"error": "This link is invalid or expired. Ask for a new one."})
+        return self._json(200, {"ok": True, "schedule": subscribers.describe(sub).split(": ", 1)[1].split(" (")[0]})
+
+    def _base_url(self):
+        prod = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
+        if prod:
+            return "https://" + prod
+        host = self.headers.get("Host", "localhost")
+        return ("http://" if host.startswith(("localhost", "127.")) else "https://") + host
 
     def _route(self):
         u = urlparse(self.path)

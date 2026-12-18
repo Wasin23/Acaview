@@ -47,6 +47,22 @@ low, ungraded, graded, late), `get_recent_alerts`. They read the hourly snapshot
 with `live: true`. The token in the URL is the only access control, so treat that URL like a password.
 Change `MCP_TOKEN` to revoke access.
 
+### Text alerts through the connector
+
+Anyone using the connector can sign up for texts. The server's instructions tell the agent to offer this
+whenever someone asks "can I be notified about this?".
+
+- `subscribe_notifications(phone, frequency, times)` texts a verification link to `/verify/<token>`. The
+  page has a **Confirm** button (so link previews can't verify on their own). The link expires after 24
+  hours, and at most 3 are sent to a number per day. Up to 10 subscribers.
+- `frequency`: `immediate` (every hourly check that finds something), `daily` (default 6pm) or
+  `twice_daily` (default 8am and 6pm). `times` sets custom hours. Change it any time with
+  `update_notifications`, which can also pause.
+- `notification_status`, `unsubscribe_notifications`. Replying STOP is detected and stops texts too.
+
+Alerts are queued per subscriber and sent as one summary when a delivery time comes up. Subscribers get
+the same alert types as configured on the settings page. `ALERT_TO` still gets every alert immediately.
+
 ## Notifications (Twilio SMS)
 
 Set these in Vercel, then use **Send test text** on the settings page:

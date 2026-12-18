@@ -78,6 +78,34 @@ document.getElementById("f").onsubmit = async (e) => {{
 </script>""")
 
 
+def verify_html(token: str):
+    t = html.escape(token)
+    return _page("Confirm text alerts", f"""
+<h1>Confirm text alerts</h1>
+<p class="sub">Tap Confirm to start receiving {PROGRAM} about your student's grades, missing work and attendance.</p>
+<div class="card">
+  <p class="fine" style="margin-top:0">By confirming you agree to receive recurring automated texts at the number this
+  link was sent to. Message frequency depends on the schedule you chose. Msg &amp; data rates may apply.
+  Reply STOP to unsubscribe, HELP for help. See the <a href="/terms">SMS Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+  <button id="go">Confirm</button>
+  <div id="msg"></div>
+</div>
+<script>
+document.getElementById("go").onclick = async () => {{
+  const msg = document.getElementById("msg"), btn = document.getElementById("go");
+  btn.disabled = true; msg.className = ""; msg.textContent = "Confirming...";
+  try {{
+    const r = await fetch("/api/verify", {{ method: "POST", headers: {{ "Content-Type": "application/json" }},
+                                          body: JSON.stringify({{ token: "{t}" }}) }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Something went wrong");
+    msg.className = "ok"; msg.textContent = "Confirmed. You're subscribed: " + d.schedule + ". Reply STOP to any text to unsubscribe.";
+    btn.remove();
+  }} catch (err) {{ msg.className = "bad"; msg.textContent = err.message; btn.disabled = false; }}
+}};
+</script>""")
+
+
 def privacy_html():
     return _page("Privacy Policy", f"""
 <h1>Privacy Policy</h1>

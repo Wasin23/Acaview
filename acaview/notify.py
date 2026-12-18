@@ -36,24 +36,18 @@ def send(events: list[Event], student: str = "") -> None:
         print(title)
         print("\n".join(lines))
 
-    sent = False
-    if os.environ.get("TWILIO_ACCOUNT_SID"):
-        for body in _sms_bodies(title, lines):
+    if os.environ.get("TWILIO_ACCOUNT_SID") and os.environ.get("ALERT_TO"):
+        for body in sms_bodies(title, lines):
             send_sms(body)
-        sent = True
 
     url = os.environ.get("NOTIFY_WEBHOOK_URL")
     if url:
         r = requests.post(url, json={"title": title, "message": "\n".join(lines),
                                      "events": [asdict(e) for e in events]}, timeout=20)
         r.raise_for_status()
-        sent = True
-
-    if not sent and os.environ.get("VERCEL"):
-        raise RuntimeError("No notification channel configured (set the TWILIO_* variables and ALERT_TO).")
 
 
-def _sms_bodies(title: str, lines: list[str]) -> list[str]:
+def sms_bodies(title: str, lines: list[str]) -> list[str]:
     """Split into as few texts as possible, never cutting an alert in half."""
     bodies, cur = [], title
     for line in lines:
@@ -75,12 +69,27 @@ def _ascii(s: str) -> str:
     return "".join(table.get(ch, ch) for ch in s).encode("ascii", "replace").decode()
 
 
-def send_sms(body: str) -> None:
+class TwilioError(RuntimeError):
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
+
+
+OPTED_OUT = 21610  # recipient replied STOP
+
+
+def send_sms(body: str, to: list[str] | str | None = None) -> None:
+    """Text `to` (default: ALERT_TO). Raises TwilioError on rejection."""
+    if not os.environ.get("TWILIO_ACCOUNT_SID"):
+        raise RuntimeError("Texting isn't set up (TWILIO_* variables missing)")
     sid = os.environ["TWILIO_ACCOUNT_SID"]
     token = os.environ["TWILIO_AUTH_TOKEN"]
-    to_numbers = [n.strip() for n in os.environ.get("ALERT_TO", "").split(",") if n.strip()]
+    if to is None:
+        to = os.environ.get("ALERT_TO", "")
+    to_numbers = [n.strip() for n in (to.split(",") if isinstance(to, str) else to) if n.strip()]
     if not to_numbers:
-        raise RuntimeError("ALERT_TO is not set (phone number(s) to text, +1XXXXXXXXXX)")
+        raise RuntimeError("No phone number to text")
+    body = _ascii(body)
     sender = ({"MessagingServiceSid": os.environ["TWILIO_MESSAGING_SERVICE_SID"]}
               if os.environ.get("TWILIO_MESSAGING_SERVICE_SID")
               else {"From": os.environ["TWILIO_FROM"]})
@@ -88,9 +97,11 @@ def send_sms(body: str) -> None:
         r = requests.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
                           auth=(sid, token), data={"To": to, "Body": body, **sender}, timeout=20)
         if r.status_code >= 400:
+            code = None
             try:
                 err = r.json()
-                detail = f"{err.get('code')}: {err.get('message')}"
+                code = err.get("code")
+                detail = f"{code}: {err.get('message')}"
             except ValueError:
                 detail = r.text[:200]
-            raise RuntimeError(f"Twilio rejected the text to ...{to[-4:]} ({detail})")
+            raise TwilioError(f"Twilio rejected the text to ...{to[-4:]} ({detail})", code)
