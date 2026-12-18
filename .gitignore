@@ -1,0 +1,10 @@
+# secrets and personal data - never commit
+.env
+data/
+*.session.json
+session.json
+state.json
+
+__pycache__/
+*.pyc
+.venv/
