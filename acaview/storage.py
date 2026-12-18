@@ -15,11 +15,25 @@ import requests
 KEY = "acaview:state"
 
 
+def _env_suffix(*suffixes):
+    """Find an env var by suffix: the Vercel integration may add a custom prefix (e.g. STORAGE_KV_REST_API_URL)."""
+    for suf in suffixes:
+        if os.environ.get(suf):
+            return os.environ[suf]
+    for k, v in os.environ.items():
+        if v and any(k.endswith("_" + s) for s in suffixes):
+            return v
+    return None
+
+
 def get_store():
-    url = os.environ.get("KV_REST_API_URL") or os.environ.get("UPSTASH_REDIS_REST_URL")
-    token = os.environ.get("KV_REST_API_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN")
+    url = _env_suffix("KV_REST_API_URL", "UPSTASH_REDIS_REST_URL")
+    token = _env_suffix("KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_TOKEN")
     if url and token:
         return RedisStore(url, token)
+    if os.environ.get("VERCEL"):
+        raise RuntimeError("No Redis storage configured: connect Upstash Redis to this project "
+                           "(Storage tab) so KV_REST_API_URL / KV_REST_API_TOKEN are set, then redeploy.")
     data_dir = Path(os.environ.get("ACAVIEW_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
     return FileStore(data_dir / "state.json")
 
