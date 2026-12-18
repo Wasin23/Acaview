@@ -13,6 +13,7 @@ All /api/* routes require "Authorization: Bearer $CRON_SECRET" (Vercel Cron send
 import hmac
 import json
 import os
+import re
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler
@@ -20,7 +21,9 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from acaview import mcp, notify, rules  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+from acaview import legal, mcp, notify, rules, storage  # noqa: E402
 from acaview.page import HTML  # noqa: E402
 from acaview.run import load_config, run_check, save_config  # noqa: E402
 
@@ -30,6 +33,9 @@ class handler(BaseHTTPRequestHandler):
         path, q = self._route()
         if path in ("/", "/index.html"):
             return self._send(200, HTML.encode(), "text/html; charset=utf-8")
+        pages = {"/optin": legal.optin_html, "/privacy": legal.privacy_html, "/terms": legal.terms_html}
+        if path in pages:
+            return self._send(200, pages[path]().encode(), "text/html; charset=utf-8")
         if path.startswith("/mcp"):  # stateless server: no SSE stream to open
             return self._json(405 if self._mcp_authed(path) else 404, {"error": "use POST"})
         if not self._authed():
@@ -51,6 +57,8 @@ class handler(BaseHTTPRequestHandler):
             if resp is None:  # notifications only
                 return self._send(202, b"", "application/json")
             return self._json(200, resp)
+        if path == "/api/optin":  # public: records SMS consent
+            return self._guard(lambda: self._optin(self._body()))
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
         if path == "/api/settings":
@@ -71,6 +79,21 @@ class handler(BaseHTTPRequestHandler):
         if details:
             out["events"] = result["events"]
         return self._json(200, out)
+
+    def _optin(self, body):
+        digits = re.sub(r"\D", "", str(body.get("phone", "")))
+        if len(digits) == 10:
+            digits = "1" + digits
+        if not (len(digits) == 11 and digits.startswith("1")):
+            return self._json(400, {"error": "Enter a 10-digit US mobile number."})
+        if body.get("consent") is not True:
+            return self._json(400, {"error": "Please check the consent box."})
+        store = storage.get_store()
+        log = store.get("optins") or []
+        log.append({"phone": "+" + digits, "at": datetime.now(timezone.utc).isoformat(),
+                    "ua": self.headers.get("User-Agent", "")[:200]})
+        store.set("optins", log[-50:])
+        return self._json(200, {"ok": True})
 
     def _route(self):
         u = urlparse(self.path)
